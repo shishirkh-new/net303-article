@@ -1,0 +1,92 @@
+<!doctype html><meta charset="utf-8"><title>NET303-R Medium</title><style>body{max-width:700px;margin:40px auto;font-family:Georgia,serif;line-height:1.6}img{max-width:100%}</style>
+<h1>I Thought I Knew AWS WAF. Then AI Agents Showed Up.</h1>
+<p><em>My notes from NET303-R, &quot;I didn&#39;t know AWS WAF did this&quot;, a chalk talk by Kartik Bheemisetty and David MacDonald at re:Invent 2026 (Monday 30 Nov, MGM Grand)</em></p>
+<p><img src="preview/crop/IMG_8899.jpg" alt="Title slide"></p>
+<p>Let me get this out of the way: WAF is my go-to security tool. I&#39;ve set it up, tuned it, broken it and fixed it across more use cases than I can count. So when I saw a session called <em>&quot;I didn&#39;t know AWS WAF did this&quot;</em>, my honest reaction was &quot;yeah, we&#39;ll see.&quot; I mostly went to catch up on what&#39;s new.</p>
+<p>Turns out there was a lot. And almost all of it comes down to one thing: <strong>AI traffic</strong>.</p>
+<h2>The bots got way smarter</h2>
+<p><img src="preview/crop/IMG_8900.jpg" alt="Rise of automated threats"></p>
+<p>They kicked off with numbers from Human Security&#39;s <em>2026 State of AI Traffic &amp; Cyberthreat Benchmark Report</em>: <strong>automation is up 8x</strong> and <strong>AI-driven traffic is up 187%</strong>. Then they showed a curve of how bots have levelled up over the years. It starts at a single IP, then multiple IPs, proxies, slow request rates and random user agents. Then browser impersonation, session replay, JS and cookie support, and fingerprint spoofing. And at the very top: recorded human behaviour, <strong>distributed residential proxies</strong> and <strong>agent swarms</strong>.</p>
+<p>Honestly, I&#39;ve lived through that whole curve. Rotating IPs, proxies and fingerprint tricks are from before AI agents were driving traffic, and WAF handled most of that just fine. The last 1–2 years are a different story. I&#39;ve had residential proxy networks and agent swarms impersonating sites I look after, and they&#39;re a real pain to stop because they look so much like real users.</p>
+<h2>Quick refresher: how WAF actually thinks</h2>
+<p>Before getting to the shiny stuff, they ran through the basics. It&#39;s worth writing these down, because everything else builds on them:</p>
+<ul>
+<li>Rules run <strong>in priority order (rule rank)</strong>. Each one is just <strong>inspection criteria + an action</strong>.</li>
+<li>Actions are either <strong>terminating</strong> (allow or block, which means stop here) or <strong>non-terminating</strong> (count or add a label, which means keep going). If nothing stops the request, the web ACL&#39;s <strong>default action</strong> kicks in.</li>
+<li>Rate-based rules can <strong>aggregate</strong> on pretty much any key you like.</li>
+<li>Everything costs <strong>WCUs (WAF Capacity Units)</strong>, and each web ACL has a budget.</li>
+<li><strong>Dynamic label interpolation</strong> lets you drop label values into rules and responses on the fly.</li>
+</ul>
+<h2>Managed rules, now with API and AI packs</h2>
+<p><img src="preview/crop/IMG_8901.jpg" alt="Managed threat protections"></p>
+<p>Here&#39;s the current lineup of managed protections:</p>
+<ul>
+<li><strong>Bot Control:</strong> the Common level lets good bots in and stops bots it can&#39;t verify. The Targeted level adds machine learning to catch the sneaky ones.</li>
+<li><strong>Fraud Control:</strong> Account Takeover Prevention (ATP) and Account Creation Fraud Prevention (ACFP). I haven&#39;t used these myself yet, so I need to dig into how they work.</li>
+<li><strong>Anti-DDoS:</strong> covers volumetric attacks plus new kinds of layer 7 attacks.</li>
+<li><strong>NEW: API Security</strong> (<code>AWSManagedRulesAPISecurityRuleSet</code>): JWT attacks and API abuse.</li>
+<li><strong>NEW: AI Security</strong> (<code>AWSManagedRulesAISecurityRuleSet</code>): classifies LLM, MCP and A2A traffic, and handles compliance and protection.</li>
+</ul>
+<p>Managed packs are always the easy on-ramp. The hard part of WAF was never turning rules on. It&#39;s the fine-tuning, the exceptions for your own traffic, and (of course) keeping the costs in check. So I&#39;m really happy there are dedicated API and AI packs now. I&#39;m also 100% expecting to turn them on and then spend weeks sulking about exception handling. :P</p>
+<h2>Making attackers pay (in CPU)</h2>
+<p><img src="preview/crop/IMG_8902.jpg" alt="Building blocks of threat detection"></p>
+<p>A lot of WAF&#39;s bot defence boils down to one simple idea: <strong>make attacks expensive</strong>. When the CHALLENGE action fires, WAF sends back some JavaScript, basically a proof-of-work maths puzzle. The client has to solve it before WAF hands over a <strong>token</strong>. While that&#39;s happening, WAF also collects telemetry to build browser profiles and device fingerprints.</p>
+<p>That <code>aws-waf-token</code> travels as a cookie or as the <code>X-Aws-Waf-Token</code> header, and it&#39;s scoped to whatever token domains you set up. Inside it are timestamps, a unique browser ID, the fingerprint, any violations, and immunity time.</p>
+<p><img src="preview/crop/IMG_8904.jpg" alt="Token acquisition"></p>
+<p>You can get a token through a challenge redirect, a CAPTCHA (redirected or embedded), the JavaScript SDK for API workloads, or the mobile SDKs for Android and iOS. The bit that made me sit up: <strong>you can now add the JS SDK at CloudFront without any code changes.</strong></p>
+<p>That one really hits home. My team&#39;s security folks could get a lot out of token-based protection, but getting the SDK integrated has always been the painful part. If it can just happen at the CDN level, most of that friction disappears. That&#39;s going near the top of my list.</p>
+<h2>Anti-DDoS, the short version</h2>
+<p><img src="preview/crop/IMG_8905.jpg" alt="Anti-DDoS"></p>
+<p>The Anti-DDoS managed rule group lives inside your protection pack (the new name for a web ACL). It comes with actions like <code>ChallengeAllDuringEvent</code>, <code>ChallengeDDoSRequests</code> and <code>DDoSRequests</code>. You can tune it with exclusion lists, URI regexes, sensitivity, scope-downs and SNS alerts, and label metrics go to CloudWatch. The pitch is faster mitigation, better accuracy, more control, and soft or hard responses. I already run this, so for me it was mostly a &quot;yep, still good&quot; moment.</p>
+<h2>WAF in front of your AI endpoints</h2>
+<p><img src="preview/crop/IMG_8907.jpg" alt="Securing API and AI endpoints"></p>
+<p>This is where it got fun. The reference setup puts WAF in front of API Gateway, CloudFront or an ALB. On top of the usual baseline and Bot Control rules, it adds the <strong>new API Security and AI Security rules</strong>, and the AI rules plug into <strong>Amazon Bedrock Guardrails</strong>. Traffic logs also feed a <strong>new API endpoint discovery feature and API Portal</strong>. So WAF doesn&#39;t just look at HTTP anymore. It actually understands LLM, MCP and A2A traffic. I want to point the discovery feature at my own architecture and see if it turns up anything useful.</p>
+<p><img src="preview/crop/IMG_8908.jpg" alt="Securing MCP endpoints"></p>
+<p>For MCP servers, they showed a setup built on custom rules. MCP requests come with handy headers like <code>Mcp-Method: tools/call</code>, <code>Mcp-Name: query_database</code> and <code>MCP-Protocol-Version</code>, so WAF can:</p>
+<ul>
+<li><strong>Check headers:</strong> require a protocol version, check body size up front, and block MCP tools you haven&#39;t approved.</li>
+<li><strong>Look inside bodies:</strong> block destructive SQL, SSRF and SQL injection in tool calls.</li>
+<li><strong>Rate-limit:</strong> separate limits for expensive tools, plus a global limit.</li>
+</ul>
+<p>Behind CloudFront, an ALB in a VPC passes traffic to an <strong>MCP Auth Service</strong>, which sits in front of MCP servers running on Lambda. Building that auth layer on serverless AWS myself sounds like a great little project. <strong>Adding it to the side quests!</strong></p>
+<h2>Letting the <em>right</em> bots in: Web Bot Auth</h2>
+<p><img src="preview/crop/IMG_8909.jpg" alt="Web bot auth"></p>
+<p>Blocking bad bots is only half of it. You also need to recognise the good ones. That&#39;s what the new <strong>Web Bot Auth (WBA)</strong> is for. An agent publishes its public key to a signature directory and then <strong>signs its HTTP requests</strong>. That could be the AgentCore Browser Tool with <code>browserSigning</code> turned on, or any registered agent. WAF checks the signature and tags the request with <code>awswaf:managed:aws:bot-control:bot:web_bot_auth</code>. The agent proves who it is cryptographically, with no CAPTCHAs and no puzzles.</p>
+<p>This is a big deal. I can allow or block AI agents right at the WAF, and even <strong>let only my own agents through</strong>. I want to build this one. <strong>Side quest #2.</strong></p>
+<h2>Charging the bots: AI traffic monetisation</h2>
+<p><img src="preview/crop/IMG_8911.jpg" alt="AI traffic monetization"></p>
+<p>The plot twist of the session: WAF can now <strong>charge AI bots for access</strong>. When a bot hits a protected resource, WAF replies with <strong>HTTP 402 Payment Required</strong> and lists the payment methods you accept. The agent retries with a valid payment credential and gets in. Payment goes through <strong>Coinbase&#39;s x402 facilitator</strong> (stablecoins to your wallet) or <strong>Stripe</strong> (regular money to your Stripe balance). You set the pricing, track revenue and settlements, and there&#39;s a test mode to play with first.</p>
+<p>This has been sitting on my to-do list forever. Now there&#39;s a managed way to do it, so I&#39;ve officially run out of excuses. <strong>Side quest #3!</strong></p>
+<h2>Seeing it all: observability</h2>
+<p><img src="preview/crop/IMG_8913.jpg" alt="Observability"></p>
+<p>The dashboards got a nice upgrade too. Sampled requests and the overview dashboard are still there, and now there are three new views:</p>
+<ul>
+<li><strong>AI traffic analysis:</strong> top crawlers, top bots, top paths and volume by category.</li>
+<li><strong>Security analytics:</strong> action splits, traffic breakdowns, security events overlaid on request trends, and slicing by protection pack or any request dimension.</li>
+<li><strong>Revenue &amp; settlements:</strong> payments and revenue per AI bot, and access patterns by revenue.</li>
+</ul>
+<p>Fingers crossed the new analytics help with a few issues I&#39;ve been chasing for a while.</p>
+<h2>A framework worth stealing</h2>
+<p>Honestly, the best takeaway wasn&#39;t a feature. It was a way of thinking about it: <strong>list every kind of client that hits your site, and decide how you&#39;ll treat each one.</strong></p>
+<ul>
+<li><strong>Known AI agents:</strong> verify them (Web Bot Auth), rate limit them and <strong>make them pay</strong>.</li>
+<li><strong>Unknown AI agents:</strong> <strong>block</strong> them.</li>
+<li><strong>Humans:</strong> let them in, with challenges or tokens where needed.</li>
+<li><strong>Known vendors:</strong> allow-list or verify them.</li>
+</ul>
+<p>WAF isn&#39;t just a filter anymore. It&#39;s turning into the place where you decide <em>who</em> gets in, <em>how much</em> they can do, and <em>what they pay</em> for it.</p>
+<h2>Side quests</h2>
+<p>The fun builds I&#39;m taking on after re:Invent:</p>
+<ol>
+<li><strong>Serverless MCP auth layer.</strong> Build CloudFront with custom WAF MCP rules → ALB → auth service → Lambda MCP servers. Include header checks, body inspection and per-tool rate limits.</li>
+<li><strong>&quot;Only my agents allowed.&quot;</strong> Register my own agents through AgentCore, sign their requests with Web Bot Auth, and set WAF to let only them through.</li>
+<li><strong>Make the bots pay.</strong> Set up AI traffic monetisation with my own Stripe account, starting in test mode. Bonus round: try the x402 stablecoin route too.</li>
+</ol>
+<h2>Things to check out at work</h2>
+<ul>
+<li><strong>No-code JS SDK through CloudFront</strong>, for my team&#39;s security folks.</li>
+<li><strong>The API Security and AI Security packs, plus endpoint discovery</strong>, pointed at our architecture. (Budget time for exceptions, and keep an eye on costs!)</li>
+<li><strong>The new AI traffic and security analytics</strong>, for the issues I&#39;m currently chasing.</li>
+<li><strong>ATP and ACFP:</strong> figure out how they work, since I haven&#39;t used them yet.</li>
+</ul>
+<p>I walked in a WAF veteran. I walked out with a backlog.</p>
